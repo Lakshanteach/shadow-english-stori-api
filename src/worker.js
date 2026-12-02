@@ -2,8 +2,9 @@ const DEFAULT_BASE = "https://worldstories.org.uk";
 const CREATOR = "👨‍💻 SHADOW MOVIE X MAIN OWNER 👨‍💻";
 
 const UA_LIST = [
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-  "Mozilla/5.0 (Linux; Android 13; SM-G998B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Mobile Safari/537.36"
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 ];
 
 function pickUA(seed = 0) {
@@ -74,7 +75,14 @@ function isNoiseImage(u = "") {
   return /(?:logo|icon|avatar|emoji|gravatar|sprite|banner-ads|pixel|tracking|favicon|svg)(?:[?#_/.-]|$)/i.test(u);
 }
 
-async function fetchHtml(url, referer = DEFAULT_BASE, retry = 1) {
+function humanizeSlug(slug = "") {
+  return decodeURIComponent(String(slug || ""))
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, ch => ch.toUpperCase())
+    .trim();
+}
+
+async function fetchPage(url, referer = DEFAULT_BASE, retry = 1) {
   for (let attempt = 0; attempt <= retry; attempt++) {
     try {
       const res = await fetch(url, {
@@ -83,13 +91,13 @@ async function fetchHtml(url, referer = DEFAULT_BASE, retry = 1) {
         headers: {
           "User-Agent": pickUA(attempt + url.length),
           "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9,si;q=0.8",
+          "Accept-Language": "en-US,en;q=0.9",
           "Referer": referer
         }
       });
       if (res.ok) {
         const text = await res.text();
-        if (text && text.length > 50) {
+        if (text && text.length > 30) {
           return {
             ok: true,
             html: text,
@@ -120,8 +128,8 @@ function findCardImageNear(html = "", index = 0, href = "", baseOrigin = DEFAULT
     }
   }
 
-  const start = Math.max(0, index - 800);
-  const end = Math.min(html.length, index + 800);
+  const start = Math.max(0, index - 900);
+  const end = Math.min(html.length, index + 900);
   const windowHtml = html.slice(start, end);
   for (const im of windowHtml.matchAll(/<img\b[^>]*(?:data-src|data-lazy-src|data-original|src)=["']([^"']+)["'][^>]*>/gi)) {
     const u = absUrl(im[1], baseOrigin);
@@ -131,20 +139,15 @@ function findCardImageNear(html = "", index = 0, href = "", baseOrigin = DEFAULT
   return null;
 }
 
-function parseAllStories(html = "", baseOrigin = DEFAULT_BASE, defaultLang = "english") {
+function parseStoriesFromHtml(html = "", baseOrigin = DEFAULT_BASE, defaultLang = "english") {
   const results = [];
   const seen = new Set();
 
+  // 1) Standard <a href=".../reader/..."> tags
   const anchorRegex = /<a\b[^>]*href=["']([^"']*\/reader\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRegex)) {
     const href = stripHash(absUrl(m[1], baseOrigin) || "");
     if (!href || seen.has(href) || isStaticAsset(href)) continue;
-
-    const titleAttrMatch = m[0].match(/\b(?:title|aria-label)=["']([^"']{1,200})["']/i);
-    const title = decodeHtml(titleAttrMatch?.[1] || stripTags(m[2] || ""));
-    if (!title || title.length < 1) continue;
-
-    seen.add(href);
 
     let slug = "";
     let lang = defaultLang;
@@ -160,15 +163,50 @@ function parseAllStories(html = "", baseOrigin = DEFAULT_BASE, defaultLang = "en
       }
     } catch (_) {}
 
-    const image = findCardImageNear(html, m.index || 0, href, baseOrigin);
+    const titleAttrMatch = m[0].match(/\b(?:title|aria-label)=["']([^"']{1,200})["']/i);
+    let title = decodeHtml(titleAttrMatch?.[1] || stripTags(m[2] || ""));
+    if (!title || title.length < 2) {
+      title = humanizeSlug(slug) || "Story";
+    }
 
+    seen.add(href);
     results.push({
       id,
       title,
       slug,
       language: lang,
       url: href,
-      image
+      image: findCardImageNear(html, m.index || 0, href, baseOrigin)
+    });
+  }
+
+  // 2) Fallback: any /reader/... URLs inside HTML/JSON/XML if fewer links found
+  for (const m of html.matchAll(/https?:\/\/[^\s"'<>`\\)]+\/reader\/[^\s"'<>`\\)]+/gi)) {
+    const href = stripHash(m[0].replace(/[,;]+$/, ""));
+    if (!href || seen.has(href) || isStaticAsset(href)) continue;
+
+    let slug = "";
+    let lang = defaultLang;
+    let id = "";
+    try {
+      const uObj = new URL(href);
+      const parts = uObj.pathname.split("/").filter(Boolean);
+      const readerIdx = parts.indexOf("reader");
+      if (readerIdx !== -1) {
+        slug = parts[readerIdx + 1] || "";
+        lang = parts[readerIdx + 2] || defaultLang;
+        id = parts[readerIdx + 3] || "";
+      }
+    } catch (_) {}
+
+    seen.add(href);
+    results.push({
+      id,
+      title: humanizeSlug(slug) || "Story",
+      slug,
+      language: lang,
+      url: href,
+      image: null
     });
   }
 
@@ -231,7 +269,6 @@ function parseStoryInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE, fall
     pushImg(m[1]);
   }
 
-  // CSS background-image එකක story image තිබේ නම්
   for (const m of html.matchAll(/background-image\s*:\s*url\(["']?([^"')]+)["']?\)/gi)) {
     pushImg(m[1]);
   }
@@ -267,47 +304,58 @@ function parseStoryInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE, fall
   };
 }
 
-async function handleSearch(q = "", urlParam = "", lang = "english") {
-  const rootRes = await fetchHtml(DEFAULT_BASE, DEFAULT_BASE, 1);
-  const baseOrigin = rootRes.ok ? rootRes.origin : DEFAULT_BASE;
+async function collectAllStories(baseOrigin = DEFAULT_BASE, lang = "english") {
+  const candidates = [
+    `${baseOrigin}/lang/${encodeURIComponent(lang || "english")}`,
+    baseOrigin,
+    `${baseOrigin}/stories`,
+    `${baseOrigin}/sitemap.xml`
+  ];
 
-  const targetUrl =
-    urlParam && /^https?:\/\//i.test(urlParam)
-      ? urlParam
-      : `${baseOrigin}/lang/${encodeURIComponent(lang || "english")}`;
+  const merged = [];
+  const seen = new Set();
 
-  let page = await fetchHtml(targetUrl, baseOrigin, 1);
-  if (!page.ok && !urlParam) {
-    page = rootRes;
-  }
-
-  if (!page.ok) {
-    return {
-      ok: false,
-      status: 502,
-      data: {
-        creator: CREATOR,
-        ok: false,
-        source: baseOrigin,
-        language: lang,
-        query: q,
-        total: 0,
-        results: []
-      }
-    };
-  }
-
-  let allStories = parseAllStories(page.html, page.origin, lang);
-
-  if (allStories.length < 10 && rootRes.ok && page.finalUrl !== rootRes.finalUrl) {
-    const homeStories = parseAllStories(rootRes.html, rootRes.origin, lang);
-    const existingUrls = new Set(allStories.map(s => s.url));
-    for (const st of homeStories) {
-      if (!existingUrls.has(st.url)) {
-        existingUrls.add(st.url);
-        allStories.push(st);
+  for (const url of candidates) {
+    const page = await fetchPage(url, baseOrigin, 1);
+    if (!page.ok) continue;
+    const list = parseStoriesFromHtml(page.html, page.origin, lang);
+    for (const item of list) {
+      if (!seen.has(item.url)) {
+        seen.add(item.url);
+        merged.push(item);
       }
     }
+    if (merged.length >= 30 && url.includes("/lang/")) {
+      break;
+    }
+  }
+
+  return merged;
+}
+
+async function handleSearch(q = "", urlParam = "", lang = "english") {
+  let allStories = [];
+
+  if (urlParam && /^https?:\/\//i.test(urlParam)) {
+    const page = await fetchPage(urlParam, DEFAULT_BASE, 1);
+    if (!page.ok) {
+      return {
+        ok: false,
+        status: 502,
+        data: {
+          creator: CREATOR,
+          ok: false,
+          source: DEFAULT_BASE,
+          language: lang,
+          query: q,
+          total: 0,
+          results: []
+        }
+      };
+    }
+    allStories = parseStoriesFromHtml(page.html, page.origin, lang);
+  } else {
+    allStories = await collectAllStories(DEFAULT_BASE, lang);
   }
 
   const cleanQ = String(q || "").trim().toLowerCase();
@@ -324,7 +372,7 @@ async function handleSearch(q = "", urlParam = "", lang = "english") {
     data: {
       creator: CREATOR,
       ok: true,
-      source: page.origin,
+      source: DEFAULT_BASE,
       language: lang,
       query: q,
       total: results.length,
@@ -365,7 +413,7 @@ async function handleInformation(q = "", urlParam = "", lang = "english") {
     };
   }
 
-  const page = await fetchHtml(targetUrl, DEFAULT_BASE, 1);
+  const page = await fetchPage(targetUrl, DEFAULT_BASE, 1);
   if (!page.ok) {
     return {
       ok: false,
@@ -415,11 +463,12 @@ export default {
         return jsonResp({
           creator: CREATOR,
           ok: true,
+          status: "healthy",
           source: DEFAULT_BASE,
           endpoints: {
-            home: `${origin}/`,
-            search: `${origin}/search?q=`,
-            search_query: `${origin}/search?q=friend&lang=english`,
+            health: `${origin}/health`,
+            search_all: `${origin}/search?q=`,
+            search_filter: `${origin}/search?q=friend&lang=english`,
             information_by_q: `${origin}/information?q=A%20Good%20Friend`,
             information_by_url: `${origin}/information?url=https://worldstories.org.uk/reader/a-good-friend/english/246`
           }
@@ -439,7 +488,7 @@ export default {
         return jsonResp(out.data, out.status);
       }
 
-      return jsonResp({ creator: CREATOR, ok: false, error: "Not found" }, 404);
+      return jsonResp({ creator: CREATOR, ok: false, error: "Endpoint not found" }, 404);
     } catch (err) {
       return jsonResp({ creator: CREATOR, ok: false, error: err.message || "Internal error" }, 500);
     }
