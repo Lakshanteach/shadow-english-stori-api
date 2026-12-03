@@ -143,7 +143,6 @@ function parseStoriesFromHtml(html = "", baseOrigin = DEFAULT_BASE, defaultLang 
   const results = [];
   const seen = new Set();
 
-  // 1) Standard <a href=".../reader/..."> tags
   const anchorRegex = /<a\b[^>]*href=["']([^"']*\/reader\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(anchorRegex)) {
     const href = stripHash(absUrl(m[1], baseOrigin) || "");
@@ -180,7 +179,6 @@ function parseStoriesFromHtml(html = "", baseOrigin = DEFAULT_BASE, defaultLang 
     });
   }
 
-  // 2) Fallback: any /reader/... URLs inside HTML/JSON/XML if fewer links found
   for (const m of html.matchAll(/https?:\/\/[^\s"'<>`\\)]+\/reader\/[^\s"'<>`\\)]+/gi)) {
     const href = stripHash(m[0].replace(/[,;]+$/, ""));
     if (!href || seen.has(href) || isStaticAsset(href)) continue;
@@ -213,6 +211,16 @@ function parseStoriesFromHtml(html = "", baseOrigin = DEFAULT_BASE, defaultLang 
   return results;
 }
 
+function extractBookId(pageUrl = "", html = "") {
+  const urlMatch = String(pageUrl || "").match(/\/reader\/[^/?#]+\/[^/?#]+\/(\d+)/i);
+  if (urlMatch?.[1]) return urlMatch[1];
+
+  const bookImgMatch = String(html || "").match(/\/content\/book\/(\d+)\//i);
+  if (bookImgMatch?.[1]) return bookImgMatch[1];
+
+  return null;
+}
+
 function parseStoryInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE, fallbackImage = null) {
   const h1Match = html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
   const ogTitleMatch = html.match(/<meta\b[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
@@ -242,14 +250,20 @@ function parseStoryInfo(html = "", pageUrl = "", baseOrigin = DEFAULT_BASE, fall
     }
   }
 
+  // Only match audio belonging to this specific story's book ID
+  const bookId = extractBookId(pageUrl, html);
   let audioUrl = null;
-  const audioMatch = html.match(/<(?:audio|source)\b[^>]*src=["']([^"']+)["'][^>]*>/i);
-  if (audioMatch?.[1]) {
-    audioUrl = absUrl(audioMatch[1], baseOrigin);
-  }
-  if (!audioUrl) {
-    const mp3Match = html.match(/https?:\/\/[^\s"'<>`\\)]+\.(?:mp3|ogg|wav|m4a)(?:[^\s"'<>`\\)]*)?/i);
-    if (mp3Match?.[0]) audioUrl = mp3Match[0];
+
+  const allAudioMatches = [
+    ...[...html.matchAll(/<(?:audio|source)\b[^>]*src=["']([^"']+)["'][^>]*>/gi)].map(m => absUrl(m[1], baseOrigin)),
+    ...[...html.matchAll(/https?:\/\/[^\s"'<>`\\)]+\.(?:mp3|ogg|wav|m4a)(?:[^\s"'<>`\\)]*)?/gi)].map(m => m[0].replace(/[,;]+$/, ""))
+  ].filter(Boolean);
+
+  if (bookId) {
+    const bookAudio = allAudioMatches.find(u => new RegExp(`/content/book/${bookId}/`, "i").test(u));
+    if (bookAudio) audioUrl = bookAudio;
+  } else if (allAudioMatches.length === 1) {
+    audioUrl = allAudioMatches[0];
   }
 
   const images = [];
